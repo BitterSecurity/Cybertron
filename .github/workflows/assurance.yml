@@ -1,0 +1,21 @@
+name: Release evidence checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check synthetic release and report fixtures
+        run: |
+          command -v ssh-keygen
+          python3 -m unittest test_assurance test_attestations test_bundle test_reproducibility test_benchmark test_quality
