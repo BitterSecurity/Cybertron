@@ -105,7 +105,8 @@ def _inventory(root):
                 if not _portable(entry.name):
                     raise InvalidInput("input contains a non-portable name")
                 relative = parts + (entry.name,)
-                info = entry.stat(follow_symlinks=False)
+                # Windows DirEntry.stat may omit file IDs; compare actual identities.
+                info = os.stat(entry.path, follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     stack.append((Path(entry.path), relative))
                 elif stat.S_ISREG(info.st_mode):

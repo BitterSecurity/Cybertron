@@ -257,7 +257,13 @@ python3 benchmark.py --baseline baseline.json --tolerance 0.5 > comparison.json
 
 The first run measures, not passes. The second compares five synthetic directory comparisons (32 files of 16 KiB per side), excluding fixture setup. Either median wall time or maximum per-run Python-traced peak allocation exceeding the baseline by more than 50% returns `1`. This is not total process memory. Use a trusted baseline on the same machine under similar load; an incompatible workload or runtime returns `2`.
 
-Add `--history history.json --trend` to either command to retain up to 100 compatible samples and show a text chart on stderr. History is limited to 1 MiB. Trend markers compare adjacent samples; only the explicit baseline affects the regression exit status. Keep history, baseline and redirected output in separate files. If interrupted, confirm no writer remains before removing a stale history lock.
+Add `--history history.json --trend` to either command to retain up to 100 compatible samples and show a text chart on stderr. Label measurements to compare releases:
+```sh
+python3 benchmark.py --history history.json --version 1.0.0 --revision abc123 --trend > run.json
+python3 benchmark.py --history history.json --version 1.1.0 --revision def456 --trend > next.json
+```
+
+Version and revision are optional user-supplied labels, not verified build identities. Each must be 1–128 ASCII letters, digits, `.`, `_`, `+` or `-`, starting with a letter or digit. The JSON output's `history_summary` groups retained samples by the exact version/revision pair (unlabeled legacy samples form one group), reporting sample counts and per-metric medians. Groups follow first appearance in retained history; each comparison gives percentage changes and pass/fail against the preceding group's medians using the requested tolerance. The chart also lists these groups on stderr. These are descriptive comparisons: only an explicit baseline affects the regression exit status. History requires the same workload and runtime identity and is limited to 1 MiB. Retention can change group ordering and aggregates as old samples expire. Keep history, baseline and redirected output in separate files. If interrupted, confirm no writer remains before removing a stale history lock. Measurements are synthetic and sensitive to machine load; matching runtime does not establish equivalent hardware or conditions.
 
 ### Collect engineering results
 

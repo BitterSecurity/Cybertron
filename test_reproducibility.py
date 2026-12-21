@@ -32,6 +32,15 @@ class ReproducibilityTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(Path(rep.__file__)), *map(str, args)],
                               capture_output=True, text=True, check=False)
 
+    def test_independent_directories_and_shared_file_identity(self):
+        a = self.put(self.a, 'output.bin')
+        b = self.put(self.b, 'output.bin')
+        self.assertEqual(rep.compare_directories(self.a, self.b)['status'], 'same')
+        b.unlink()
+        os.link(a, b)
+        with self.assertRaises(rep.InvalidInput):
+            rep.compare_directories(self.a, self.b)
+
     def test_pair_states_and_independent_hashes(self):
         a = self.put(self.a, 'file')
         b = self.put(self.b, 'file')

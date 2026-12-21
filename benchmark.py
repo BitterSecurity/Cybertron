@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import re
 import stat
 import statistics
 import sys
@@ -25,6 +26,7 @@ RUNS = 5
 METRICS = ("median_wall_seconds", "max_traced_peak_bytes")
 HISTORY_LIMIT = 100
 HISTORY_BYTES = 1048576
+RELEASE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\Z")
 
 
 def identity():
@@ -105,7 +107,7 @@ def _unique_object(pairs):
     return result
 
 
-def update_history(path, current_identity, metrics, baseline_path=None):
+def update_history(path, current_identity, metrics, baseline_path=None, release=None):
     """Append to a compatible history under an exclusive local lock."""
     if baseline_path is not None:
         if path.resolve() == baseline_path.resolve():
@@ -142,8 +144,12 @@ def update_history(path, current_identity, metrics, baseline_path=None):
                 raise ValueError("incompatible history")
             entries = history["entries"]
             for entry in entries:
-                if not isinstance(entry, dict) or set(entry) != {"timestamp", "metrics"}:
+                if (not isinstance(entry, dict)
+                        or set(entry) not in ({"timestamp", "metrics"},
+                                              {"timestamp", "metrics", "release"})):
                     raise ValueError("invalid history entry")
+                if "release" in entry:
+                    validate_release(entry["release"])
                 timestamp = entry["timestamp"]
                 if not isinstance(timestamp, str):
                     raise ValueError("invalid history timestamp")
@@ -155,8 +161,12 @@ def update_history(path, current_identity, metrics, baseline_path=None):
                                   current_identity)
         validate_baseline({"schema_version": SCHEMA_VERSION, "status": "measured",
                            "metrics": metrics, **current_identity}, current_identity)
-        entries = (entries + [{"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                               "metrics": metrics}])[-HISTORY_LIMIT:]
+        entry = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 "metrics": metrics}
+        if release is not None:
+            validate_release(release)
+            entry["release"] = release
+        entries = (entries + [entry])[-HISTORY_LIMIT:]
         history = {"schema_version": 1, "identity": current_identity, "entries": entries}
         encoded = json.dumps(history, sort_keys=True, allow_nan=False) + "\n"
         if len(encoded.encode("utf-8")) > HISTORY_BYTES:
@@ -187,6 +197,41 @@ def update_history(path, current_identity, metrics, baseline_path=None):
         os.unlink(lock)
 
 
+def validate_release(release):
+    if (not isinstance(release, dict) or set(release) != {"version", "revision"}
+            or not any(release.values())
+            or any(value is not None and
+                   (not isinstance(value, str) or not RELEASE_LABEL.fullmatch(value))
+                   for value in release.values())):
+        raise ValueError("invalid release")
+
+
+def summarize_history(entries, tolerance):
+    """Aggregate each release by median and compare consecutive observed groups."""
+    groups = {}
+    for entry in entries:
+        release = entry.get("release", {"version": None, "revision": None})
+        key = (release["version"], release["revision"])
+        groups.setdefault(key, []).append(entry["metrics"])
+    result = []
+    previous = None
+    for (version, revision), samples in groups.items():
+        metrics = {name: statistics.median(sample[name] for sample in samples)
+                   for name in METRICS}
+        comparison = None
+        if previous is not None:
+            comparison = {
+                "status": "pass" if compare_metrics(metrics, previous, tolerance) else "fail",
+                "change_percent": {name: (metrics[name] / previous[name] - 1) * 100
+                                   for name in METRICS},
+            }
+        result.append({"release": {"version": version, "revision": revision},
+                       "samples": len(samples), "metrics": metrics,
+                       "comparison": comparison})
+        previous = metrics
+    return {"aggregation": "median", "tolerance": tolerance, "groups": result}
+
+
 def print_trend(entries, tolerance):
     """Print bounded, numeric trend summaries to stderr, preserving JSON stdout."""
     print("Benchmark history: %d sample(s), oldest to newest" % len(entries), file=sys.stderr)
@@ -212,11 +257,20 @@ def main(argv=None):
                         help="append to a compatible local history (maximum 100 samples)")
     parser.add_argument("--trend", action="store_true",
                         help="print history trends to stderr (requires --history)")
+    parser.add_argument("--version", help="release version label for this measurement")
+    parser.add_argument("--revision", help="release revision label for this measurement")
     parser.add_argument("--tolerance", type=float, default=0.5,
                         help="allowed relative increase for each metric (default: 0.5)")
     args = parser.parse_args(argv)
     if args.trend and args.history is None:
         parser.error("--trend requires --history")
+    release = None
+    if args.version is not None or args.revision is not None:
+        release = {"version": args.version, "revision": args.revision}
+        try:
+            validate_release(release)
+        except ValueError:
+            parser.error("version and revision must be short release labels")
     if not math.isfinite(args.tolerance) or not 0 <= args.tolerance <= 10:
         parser.error("tolerance must be finite and between 0 and 10")
     current_identity = identity()
@@ -242,14 +296,29 @@ def main(argv=None):
               **current_identity}
     if baseline is not None:
         report["tolerance"] = args.tolerance
+    if release is not None:
+        report["release"] = release
     if args.history is not None:
         try:
-            entries = update_history(args.history, current_identity, metrics, args.baseline)
+            entries = update_history(args.history, current_identity, metrics, args.baseline, release)
         except (OSError, UnicodeError, ValueError, TypeError, RecursionError, OverflowError):
             print(json.dumps({"error": "invalid, incompatible or unwritable history"}))
             return 2
+        report["history_summary"] = summarize_history(entries, args.tolerance)
         if args.trend:
             print_trend(entries, args.tolerance)
+            print("Release groups (first observed order; medians):", file=sys.stderr)
+            for group in report["history_summary"]["groups"]:
+                release = group["release"]
+                comparison = group["comparison"]
+                print("  version=%s revision=%s n=%d %s %s" % (
+                    release["version"] or "-", release["revision"] or "-",
+                    group["samples"],
+                    " ".join("%s=%g" % (name, group["metrics"][name]) for name in METRICS),
+                    "first group" if comparison is None else
+                    "%s %s" % (comparison["status"], " ".join(
+                        "%s=%+.2f%%" % (name, comparison["change_percent"][name])
+                        for name in METRICS))), file=sys.stderr)
     print(json.dumps(report, sort_keys=True, allow_nan=False))
     return 1 if status == "fail" else 0
 

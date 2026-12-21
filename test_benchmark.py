@@ -163,6 +163,48 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(baseline.read_text(), content)
 
+    def test_release_groups_aggregate_legacy_and_compare(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.invoke(["--history", str(path)])
+                self.invoke(["--history", str(path), "--version", "1.0", "--revision", "abc"],
+                            {"median_wall_seconds": 4.0, "max_traced_peak_bytes": 1000})
+                self.invoke(["--history", str(path), "--version", "2.0", "--revision", "def"],
+                            {"median_wall_seconds": 4.0, "max_traced_peak_bytes": 2000})
+                code, report = self.invoke(
+                    ["--history", str(path), "--version", "1.0", "--revision", "abc",
+                     "--trend", "--tolerance", "0.1"],
+                    {"median_wall_seconds": 2.0, "max_traced_peak_bytes": 1000})
+            self.assertEqual(code, 0)
+            groups = report["history_summary"]["groups"]
+            self.assertEqual([g["release"]["version"] for g in groups], [None, "1.0", "2.0"])
+            self.assertEqual(groups[1]["samples"], 2)
+            self.assertEqual(groups[1]["metrics"]["median_wall_seconds"], 3.0)
+            self.assertEqual(groups[1]["comparison"]["status"], "fail")
+            self.assertAlmostEqual(groups[1]["comparison"]["change_percent"]["median_wall_seconds"], 50)
+            self.assertIn("version=1.0 revision=abc n=2", stderr.getvalue())
+            self.assertEqual(json.loads(path.read_text())["entries"][0].keys(),
+                             {"timestamp", "metrics"})
+
+    def test_release_validation_and_runtime_mismatch_preserve_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            self.invoke(["--history", str(path), "--revision", "abc"])
+            history = json.loads(path.read_text())
+            history["identity"]["runtime"]["machine"] = "other-machine"
+            content = json.dumps(history)
+            path.write_text(content)
+            code, _ = self.invoke(["--history", str(path), "--version", "2"])
+            self.assertEqual(code, 2)
+            self.assertEqual(path.read_text(), content)
+            for label in ("", "../bad", "x" * 129, "bad\\nlabel"):
+                with self.subTest(label=label), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        benchmark.main(["--version", label])
+                    self.assertEqual(error.exception.code, 2)
+
     def test_trend_requires_history(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             benchmark.main(["--trend"])
